@@ -43,4 +43,5 @@ export default {
     sans: ['Inter', 'system-ui', 'sans-serif'],
     mono: ['JetBrains Mono', 'Fira Code', 'monospace'],
   },
+  walkthroughVideoId: 'dQw4w9WgXcQ',
 };
