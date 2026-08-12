@@ -1,0 +1,8 @@
+name = "utm-tracker"
+main = "worker.js"
+compatibility_date = "2024-12-01"
+
+# Uncomment and replace with your domain(s):
+# routes = [
+#   { pattern = "yourdomain.com/*", zone_name = "yourdomain.com" }
+# ]
