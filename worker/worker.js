@@ -2,6 +2,11 @@
  * UTM Tracker -- Cloudflare Worker
  * Captures UTM parameters from incoming requests and logs to Supabase.
  * Tracks conversions via POST /api/track endpoint.
+ * Serves dashboard reads via GET /api/dashboard (bearer DASHBOARD_TOKEN).
+ *
+ * The Supabase service_role key lives only here, as a wrangler secret.
+ * It must never be put in a VITE_* variable: Vite inlines those into the
+ * public dashboard bundle.
  */
 
 const COOKIE_NAME = '_utm_vid';
@@ -27,6 +32,11 @@ export default {
     // Handle conversion tracking endpoint
     if (url.pathname === '/api/track' && request.method === 'POST') {
       return handleConversion(request, env);
+    }
+
+    // Dashboard read endpoint (server-side, holds the service_role key)
+    if (url.pathname === '/api/dashboard') {
+      return handleDashboard(request, env, url);
     }
 
     // Skip static assets
@@ -150,6 +160,109 @@ async function handleConversion(request, env) {
 
   return new Response('{"ok":true}', {
     headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const DASHBOARD_ROW_LIMIT = 5000;
+
+async function handleDashboard(request, env, url) {
+  const cors = dashboardCorsHeaders(request, env);
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: 'method not allowed' }, 405, cors);
+  }
+
+  // Fail closed: no token or no service key configured means no reads.
+  if (!env.DASHBOARD_TOKEN || !env.SUPABASE_SERVICE_KEY || !env.SUPABASE_URL) {
+    return jsonResponse({ error: 'dashboard endpoint not configured' }, 503, cors);
+  }
+
+  const auth = request.headers.get('authorization') || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  if (!(await timingSafeEqual(token, env.DASHBOARD_TOKEN))) {
+    return jsonResponse({ error: 'unauthorized' }, 401, cors);
+  }
+
+  const from = parseIsoDate(url.searchParams.get('from'));
+  const to = parseIsoDate(url.searchParams.get('to'));
+  if (!from || !to) {
+    return jsonResponse({ error: 'from and to must be ISO dates' }, 400, cors);
+  }
+
+  try {
+    const [traffic, conversions] = await Promise.all([
+      readTable(env, 'traffic_events', from, to),
+      readTable(env, 'conversion_events', from, to),
+    ]);
+    return jsonResponse({ traffic, conversions }, 200, cors);
+  } catch (err) {
+    console.error('Dashboard read error:', err.message);
+    return jsonResponse({ error: 'read failed' }, 502, cors);
+  }
+}
+
+async function readTable(env, table, from, to) {
+  const params = new URLSearchParams();
+  params.set('select', '*');
+  params.append('created_at', `gte.${from}`);
+  params.append('created_at', `lte.${to}`);
+  params.set('order', 'created_at.desc');
+  params.set('limit', String(DASHBOARD_ROW_LIMIT));
+
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${table}?${params}`, {
+    headers: {
+      'apikey': env.SUPABASE_SERVICE_KEY,
+      'Authorization': `Bearer ${env.SUPABASE_SERVICE_KEY}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(`${table} read returned ${res.status}`);
+  }
+  return res.json();
+}
+
+function dashboardCorsHeaders(request, env) {
+  // DASHBOARD_ORIGIN pins CORS to your dashboard's origin. Unset allows any
+  // origin, which is safe here because access is gated by the bearer token
+  // (no cookies are involved).
+  const allowed = env.DASHBOARD_ORIGIN || '*';
+  return {
+    'Access-Control-Allow-Origin': allowed,
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization',
+    'Access-Control-Max-Age': '86400',
+    'Cache-Control': 'no-store',
+    'Vary': 'Origin',
+  };
+}
+
+function parseIsoDate(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+async function timingSafeEqual(a, b) {
+  // Hash both sides so the comparison is fixed-length and constant-time.
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  const va = new Uint8Array(ha);
+  const vb = new Uint8Array(hb);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
+function jsonResponse(body, status, headers = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
   });
 }
 

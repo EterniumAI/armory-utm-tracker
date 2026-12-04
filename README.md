@@ -31,16 +31,11 @@ npm install
 npm run dev
 ```
 
-Without Supabase credentials, the dashboard runs with demo data.
+Without `VITE_TRACKER_API_URL` set, the dashboard runs with demo data.
 
 ### 2. Connect Supabase
 
-Run the migrations in `supabase/migrations/` via the Supabase SQL Editor, then create `.env.local`:
-
-```
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_SERVICE_KEY=your-service-role-key
-```
+Run the migrations in `supabase/migrations/` via the Supabase SQL Editor.
 
 ### 3. Deploy the Worker
 
@@ -50,10 +45,24 @@ npm install -g wrangler
 wrangler login
 wrangler secret put SUPABASE_URL
 wrangler secret put SUPABASE_ANON_KEY
+wrangler secret put SUPABASE_SERVICE_KEY
+wrangler secret put DASHBOARD_TOKEN
 wrangler deploy
 ```
 
-### 4. Add Conversion Tracking
+The Worker handles inserts with the anon key and serves dashboard reads from `GET /api/dashboard` with the service_role key. Both keys stay server-side as wrangler secrets. `DASHBOARD_TOKEN` is any long random string (for example `openssl rand -hex 32`); you type it into the dashboard once and it is kept in that browser only. Optionally set `DASHBOARD_ORIGIN` to your dashboard's URL to pin CORS.
+
+### 4. Point the dashboard at the Worker
+
+Create `.env.local` with only the Worker's public URL:
+
+```
+VITE_TRACKER_API_URL=https://utm-tracker.your-subdomain.workers.dev
+```
+
+**Never put the Supabase service_role key in a `VITE_*` variable.** Vite inlines every `VITE_*` value into the public JavaScript bundle, and the service_role key bypasses Row Level Security on your whole project. Marking it "Encrypted" in Cloudflare Pages does not help: that only protects the value in the Cloudflare dashboard, not in the built files.
+
+### 5. Add Conversion Tracking
 
 Include the snippet on your site:
 
