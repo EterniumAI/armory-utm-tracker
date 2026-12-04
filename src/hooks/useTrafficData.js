@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo } from 'react';
-import { supabase } from '../lib/supabase';
+import { trackerApiUrl, fetchDashboardData, UnauthorizedError } from '../lib/api';
 import { getDemoData } from '../lib/demo-data';
 
-export function useTrafficData(dateRange) {
+export function useTrafficData(dateRange, token) {
   const [rawData, setRawData] = useState({ traffic: [], conversions: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -13,9 +14,10 @@ export function useTrafficData(dateRange) {
     async function fetchData() {
       setLoading(true);
       setError(null);
+      setUnauthorized(false);
 
-      // If no Supabase configured, use demo data
-      if (!supabase) {
+      // If no tracker API configured, use demo data
+      if (!trackerApiUrl) {
         const demo = getDemoData(dateRange);
         if (!cancelled) {
           setRawData(demo);
@@ -24,39 +26,31 @@ export function useTrafficData(dateRange) {
         return;
       }
 
+      // Configured but locked: wait for the user to enter a token
+      if (!token) {
+        if (!cancelled) {
+          setRawData({ traffic: [], conversions: [] });
+          setUnauthorized(true);
+          setLoading(false);
+        }
+        return;
+      }
+
       try {
-        const from = dateRange.from.toISOString();
-        const to = dateRange.to.toISOString();
-
-        const [trafficRes, conversionRes] = await Promise.all([
-          supabase
-            .from('traffic_events')
-            .select('*')
-            .gte('created_at', from)
-            .lte('created_at', to)
-            .order('created_at', { ascending: false })
-            .limit(5000),
-          supabase
-            .from('conversion_events')
-            .select('*')
-            .gte('created_at', from)
-            .lte('created_at', to)
-            .order('created_at', { ascending: false })
-            .limit(5000),
-        ]);
-
-        if (trafficRes.error) throw trafficRes.error;
-        if (conversionRes.error) throw conversionRes.error;
+        const result = await fetchDashboardData({
+          from: dateRange.from.toISOString(),
+          to: dateRange.to.toISOString(),
+          token,
+        });
 
         if (!cancelled) {
-          setRawData({
-            traffic: trafficRes.data,
-            conversions: conversionRes.data,
-          });
+          setRawData(result);
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err.message);
+          setRawData({ traffic: [], conversions: [] });
+          if (err instanceof UnauthorizedError) setUnauthorized(true);
+          else setError(err.message);
         }
       } finally {
         if (!cancelled) {
@@ -67,7 +61,7 @@ export function useTrafficData(dateRange) {
 
     fetchData();
     return () => { cancelled = true; };
-  }, [dateRange.from.getTime(), dateRange.to.getTime()]);
+  }, [dateRange.from.getTime(), dateRange.to.getTime(), token]);
 
   const data = useMemo(() => {
     const { traffic, conversions } = rawData;
@@ -173,5 +167,5 @@ export function useTrafficData(dateRange) {
     };
   }, [rawData]);
 
-  return { data, loading, error };
+  return { data, loading, error, unauthorized };
 }

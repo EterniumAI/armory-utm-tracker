@@ -9,7 +9,9 @@ CREATE POLICY "allow_insert_traffic" ON traffic_events
 CREATE POLICY "allow_insert_conversions" ON conversion_events
   FOR INSERT WITH CHECK (true);
 
--- Only service role can read (dashboard/admin)
+-- Only service role can read. The dashboard reads through the Worker's
+-- GET /api/dashboard route, which holds the service_role key as a wrangler
+-- secret. Never ship the service_role key to the browser.
 CREATE POLICY "service_read_traffic" ON traffic_events
   FOR SELECT USING (auth.role() = 'service_role');
 
